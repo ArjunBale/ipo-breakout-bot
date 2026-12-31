@@ -1,10 +1,11 @@
+import base64
 import json
 import os
-import time
+from pathlib import Path
 import requests
 
 BUFFER_GQL = "https://api.buffer.com"
-BUFFER_UPLOAD_URL = "https://uploads.buffer.com/uploads/url"
+BUFFER_UPLOAD_URL = "https://uploads.buffer.com/uploads"
 
 
 def _headers() -> dict:
@@ -14,9 +15,8 @@ def _headers() -> dict:
     }
 
 
-def list_buffer_channels():
-    """Fetches your organization ID first, then queries channels at the top level."""
-    org_query = """
+def get_organization_id() -> str:
+    query = """
     query {
       account {
         organizations {
@@ -26,16 +26,20 @@ def list_buffer_channels():
       }
     }
     """
-    org_resp = requests.post(BUFFER_GQL, headers=_headers(), json={"query": org_query}, timeout=30)
-    org_data = org_resp.json()
-    print("Organizations response:", json.dumps(org_data, indent=2))
-
-    orgs = org_data.get("data", {}).get("account", {}).get("organizations", [])
+    resp = requests.post(BUFFER_GQL, headers=_headers(), json={"query": query}, timeout=30)
+    resp.raise_for_status()
+    data = resp.json()
+    if data.get("errors"):
+        raise RuntimeError(f"Buffer org lookup failed: {data['errors']}")
+    orgs = (data.get("data") or {}).get("account", {}).get("organizations", [])
     if not orgs:
-        print("No organizations found. Double-check your BUFFER_API_KEY.")
-        return
+        raise RuntimeError("No Buffer organization found for this API key.")
+    return orgs[0]["id"]
 
-    org_id = orgs[0]["id"]
+
+def list_buffer_channels():
+    """Prints your Buffer organization and connected channel IDs."""
+    org_id = get_organization_id()
     ch_query = """
     query GetChannels($input: ChannelsInput!) {
       channels(input: $input) {
@@ -45,36 +49,58 @@ def list_buffer_channels():
       }
     }
     """
-    ch_resp = requests.post(
+    resp = requests.post(
         BUFFER_GQL,
         headers=_headers(),
         json={"query": ch_query, "variables": {"input": {"organizationId": org_id}}},
         timeout=30,
     )
-    print("Channels status:", ch_resp.status_code)
-    print(json.dumps(ch_resp.json(), indent=2))
+    print("Organization ID:", org_id)
+    print("Channels status:", resp.status_code)
+    print(json.dumps(resp.json(), indent=2))
 
 
-def wait_for_image_url(url: str, retries: int = 8):
-    """Waits a few seconds until GitHub's raw chart link is live for Buffer to fetch."""
-    for _ in range(retries):
-        r = requests.head(url, timeout=15)
-        if r.status_code == 200:
-            return
-        time.sleep(3)
-    raise RuntimeError(f"Chart URL not reachable yet: {url}")
+def upload_chart_file(chart_rel_path: str) -> str:
+    """Uploads the local PNG directly to Buffer and returns its asset ID."""
+    file_path = Path(chart_rel_path)
+    if not file_path.exists():
+        raise FileNotFoundError(f"Chart file not found: {file_path}")
 
+    file_bytes = file_path.read_bytes()
+    org_id = get_organization_id()
 
-def upload_chart_from_url(public_chart_url: str, filename: str) -> str:
-    wait_for_image_url(public_chart_url)
+    fn_b64 = base64.b64encode(file_path.name.encode("utf-8")).decode("ascii")
+    org_b64 = base64.b64encode(org_id.encode("utf-8")).decode("ascii")
+
+    upload_headers = {
+        "Authorization": f"Bearer {os.environ['BUFFER_API_KEY']}",
+        "Tus-Resumable": "1.0.0",
+        "Content-Type": "application/offset+octet-stream",
+        "Upload-Length": str(len(file_bytes)),
+        "Upload-Metadata": f"filename {fn_b64},organizationId {org_b64}",
+    }
+
     resp = requests.post(
         BUFFER_UPLOAD_URL,
-        headers={**_headers(), "Prefer": "wait=30"},
-        json={"url": public_chart_url, "metadata": {"name": filename}},
+        headers=upload_headers,
+        data=file_bytes,
         timeout=45,
     )
-    resp.raise_for_status()
-    return resp.json()["id"]
+    if resp.status_code not in (200, 201):
+        raise RuntimeError(f"Buffer upload failed ({resp.status_code}): {resp.text}")
+
+    try:
+        payload = resp.json()
+    except ValueError:
+        raise RuntimeError(
+            f"Buffer upload returned non-JSON ({resp.status_code}). "
+            f"Location={resp.headers.get('Location')} Body={resp.text[:300]}"
+        )
+
+    asset_id = payload.get("id")
+    if not asset_id:
+        raise RuntimeError(f"Buffer upload returned no asset ID: {payload}")
+    return asset_id
 
 
 def format_post_text(signal: dict) -> str:
@@ -96,11 +122,7 @@ def format_post_text(signal: dict) -> str:
 
 
 def post_via_buffer(signal: dict, chart_rel_path: str) -> str:
-    repo = os.environ["GITHUB_REPOSITORY"]
-    branch = os.environ.get("GITHUB_REF_NAME", "main")
-    raw_url = f"https://raw.githubusercontent.com/{repo}/{branch}/{chart_rel_path}"
-
-    asset_id = upload_chart_from_url(raw_url, chart_rel_path.split("/")[-1])
+    asset_id = upload_chart_file(chart_rel_path)
     text = format_post_text(signal)
 
     mutation = """
@@ -127,9 +149,17 @@ def post_via_buffer(signal: dict, chart_rel_path: str) -> str:
         json={"query": mutation, "variables": variables},
         timeout=30,
     )
-    resp.raise_for_status()
+    if resp.status_code != 200:
+        raise RuntimeError(f"Buffer createPost HTTP {resp.status_code}: {resp.text}")
+
     data = resp.json()
-    result = data.get("data", {}).get("createPost", {})
+    if data.get("errors"):
+        raise RuntimeError(f"Buffer GraphQL error: {data['errors']}")
+
+    result = (data.get("data") or {}).get("createPost") or {}
     if "message" in result:
-        raise RuntimeError(f"Buffer error: {result['message']}")
+        raise RuntimeError(f"Buffer mutation error: {result['message']}")
+    if "post" not in result:
+        raise RuntimeError(f"Unexpected Buffer response: {data}")
+
     return result["post"]["id"]
