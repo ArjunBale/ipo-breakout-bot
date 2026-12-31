@@ -37,7 +37,6 @@ def ingest_day(target_date: date, is_baseline: bool = False, is_backfill: bool =
                 )
                 known.add(row.isin)
 
-                # If we are inside the active 90-day window (not baseline), this is a new IPO!
                 if not is_baseline:
                     conn.execute(
                         """
@@ -49,7 +48,6 @@ def ingest_day(target_date: date, is_baseline: bool = False, is_backfill: bool =
                     )
                     watchlist.add(row.isin)
 
-            # Save daily candle for any stock on our 90-day IPO watchlist
             if row.isin in watchlist:
                 conn.execute(
                     """
@@ -60,7 +58,6 @@ def ingest_day(target_date: date, is_baseline: bool = False, is_backfill: bool =
                     (row.isin, t_str, row.open, row.high, row.low, row.close, row.volume),
                 )
 
-        # During historical backfill, mark older breakouts as already done so Day 1 doesn't spam X
         if is_backfill and not is_baseline:
             conn.execute(
                 """
@@ -89,7 +86,7 @@ def run_backfill():
     print(f"Starting one-time backfill from {start_dt} to {end_dt}...")
     cur = start_dt
     while cur <= end_dt:
-        if cur.weekday() < 5:  # Mon-Fri only
+        if cur.weekday() < 5:
             is_baseline = cur < active_cutoff
             ingest_day(cur, is_baseline=is_baseline, is_backfill=True)
             time.sleep(0.3)
@@ -114,7 +111,6 @@ def run_daily_scan():
     t_str = t_date.isoformat()
     cutoff = (t_date - timedelta(days=WINDOW_DAYS)).isoformat()
 
-    # Change 'o.close' to 'o.high' below if you prefer intraday wick crosses instead of closing crosses
     query = """
     SELECT
         w.isin, w.symbol, w.company_name, w.segment,
@@ -139,6 +135,70 @@ def run_daily_scan():
 
     PENDING_FILE.write_text(json.dumps(pending, indent=2))
     print(f"Total breakouts queued today: {len(pending)}")
+
+
+def run_test_tweet():
+    """Creates a sample candlestick chart and queues 1 test post for Buffer/X."""
+    import mplfinance as mpf
+    import pandas as pd
+
+    dates = pd.bdate_range(end=today_ist(), periods=12)
+    sample_ohlc = [
+        (140.0, 150.0, 136.0, 145.0, 180000),  # Listing day (LDH = 150)
+        (144.0, 147.0, 138.0, 140.0, 95000),
+        (140.0, 143.0, 134.0, 136.0, 72000),
+        (136.0, 139.0, 131.0, 133.0, 64000),
+        (133.0, 138.0, 132.0, 137.0, 58000),
+        (137.0, 141.0, 135.0, 139.5, 61000),
+        (139.5, 144.0, 138.0, 142.0, 75000),
+        (142.0, 145.5, 140.0, 143.5, 81000),
+        (143.5, 147.5, 141.5, 146.0, 90000),
+        (146.0, 149.0, 144.0, 147.5, 110000),
+        (147.5, 149.5, 145.5, 148.8, 125000),
+        (149.5, 160.2, 149.0, 158.4, 240000),  # Breakout day
+    ]
+    df = pd.DataFrame(sample_ohlc, index=dates, columns=["Open", "High", "Low", "Close", "Volume"])
+
+    ldh = 150.0
+    sig = {
+        "isin": "TEST_ISIN",
+        "symbol": "TESTIPO",
+        "company_name": "Sample Test Breakout (Delete Me)",
+        "segment": "NSE_SME",
+        "listing_date": dates[0].date().isoformat(),
+        "listing_high": ldh,
+        "trade_date": dates[-1].date().isoformat(),
+        "close": 158.4,
+    }
+
+    marker_vals = [float("nan")] * (len(df) - 1) + [df["High"].iloc[-1] * 1.02]
+    ap = mpf.make_addplot(marker_vals, type="scatter", markersize=90, marker="v", color="#00e676")
+    mc = mpf.make_marketcolors(up="#26a69a", down="#ef5350", edge="inherit", wick="inherit", volume="in")
+    style = mpf.make_mpf_style(
+        base_mpf_style="nightclouds",
+        marketcolors=mc,
+        gridstyle=":",
+        facecolor="#0e1117",
+        figcolor="#0e1117",
+    )
+
+    out_path = chart.CHARTS_DIR / f"TESTIPO_{int(time.time())}.png"
+    mpf.plot(
+        df,
+        type="candle",
+        volume=True,
+        style=style,
+        hlines=dict(hlines=[ldh], colors=["#ffca28"], linestyle="--", linewidths=1.6),
+        addplot=ap,
+        title=f"TESTIPO (NSE SME) — TEST Breakout Chart\nListed: {sig['listing_date']} | LDH: Rs 150.00 | Close: Rs 158.40 (+5.60%)",
+        figsize=(11, 6.5),
+        tight_layout=True,
+        savefig=dict(fname=str(out_path), dpi=160, bbox_inches="tight"),
+    )
+
+    PENDING_FILE.parent.mkdir(parents=True, exist_ok=True)
+    PENDING_FILE.write_text(json.dumps([{"signal": sig, "chart_path": out_path.as_posix()}], indent=2))
+    print(f"Queued test breakout chart: {out_path}")
 
 
 def run_publish(dry_run: bool = False):
@@ -176,6 +236,7 @@ def main():
     parser.add_argument("--channels", action="store_true")
     parser.add_argument("--backfill", action="store_true")
     parser.add_argument("--scan", action="store_true")
+    parser.add_argument("--test-tweet", action="store_true")
     parser.add_argument("--publish", action="store_true")
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
@@ -187,6 +248,8 @@ def main():
         run_backfill()
     elif args.scan:
         run_daily_scan()
+    elif args.test_tweet:
+        run_test_tweet()
     elif args.publish:
         run_publish(dry_run=args.dry_run)
 
