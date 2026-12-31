@@ -13,6 +13,7 @@ on:
           - daily-scan
           - backfill-90-days
           - find-buffer-channels
+          - test-tweet
       dry_run:
         description: "Test mode (prints posts without sending to X)"
         type: boolean
@@ -33,24 +34,24 @@ jobs:
       - name: Install libraries
         run: pip install -r requirements.txt
 
-      # Option A: Find your Buffer Channel ID
       - name: Find Buffer Channels
         if: github.event.inputs.mode == 'find-buffer-channels'
         env:
           BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
         run: python src/main.py --channels
 
-      # Option B: One-time 90-day history build
       - name: Backfill 90-Day IPO Database
         if: github.event.inputs.mode == 'backfill-90-days'
         run: python src/main.py --backfill
 
-      # Option C: Normal Daily Scan (Runs on schedule OR manual 'daily-scan')
       - name: Scan Today's Bhavcopies & Draw Charts
         if: github.event_name == 'schedule' || github.event.inputs.mode == 'daily-scan'
         run: python src/main.py --scan
 
-      # Push new database & charts to GitHub so Buffer can read the image links
+      - name: Generate Test Breakout & Chart
+        if: github.event.inputs.mode == 'test-tweet'
+        run: python src/main.py --test-tweet
+
       - name: Save Database & Charts to GitHub
         if: github.event.inputs.mode != 'find-buffer-channels'
         run: |
@@ -60,9 +61,8 @@ jobs:
           git diff --staged --quiet || git commit -m "Update IPO data and charts"
           git push
 
-      # Publish breakouts to X via Buffer
       - name: Post Breakouts to X via Buffer
-        if: github.event_name == 'schedule' || github.event.inputs.mode == 'daily-scan'
+        if: github.event_name == 'schedule' || github.event.inputs.mode == 'daily-scan' || github.event.inputs.mode == 'test-tweet'
         env:
           BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
           BUFFER_CHANNEL_ID: ${{ secrets.BUFFER_CHANNEL_ID }}
@@ -73,9 +73,8 @@ jobs:
             python src/main.py --publish
           fi
 
-      # Save the 'already tweeted' status so nothing ever posts twice
       - name: Save Alert Status
-        if: github.event_name == 'schedule' || github.event.inputs.mode == 'daily-scan'
+        if: github.event_name == 'schedule' || github.event.inputs.mode == 'daily-scan' || github.event.inputs.mode == 'test-tweet'
         run: |
           git config user.name "ipo-bot"
           git config user.email "bot@users.noreply.github.com"
