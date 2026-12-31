@@ -1,0 +1,84 @@
+name: Daily IPO Breakout Bot
+
+on:
+  schedule:
+    - cron: "30 12 * * 1-5"   # 6:00 PM IST, Mon-Fri
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Choose what to run"
+        type: choice
+        default: daily-scan
+        options:
+          - daily-scan
+          - backfill-90-days
+          - find-buffer-channels
+      dry_run:
+        description: "Test mode (prints posts without sending to X)"
+        type: boolean
+        default: false
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install libraries
+        run: pip install -r requirements.txt
+
+      # Option A: Find your Buffer Channel ID
+      - name: Find Buffer Channels
+        if: github.event.inputs.mode == 'find-buffer-channels'
+        env:
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+        run: python src/main.py --channels
+
+      # Option B: One-time 90-day history build
+      - name: Backfill 90-Day IPO Database
+        if: github.event.inputs.mode == 'backfill-90-days'
+        run: python src/main.py --backfill
+
+      # Option C: Normal Daily Scan (Runs on schedule OR manual 'daily-scan')
+      - name: Scan Today's Bhavcopies & Draw Charts
+        if: github.event_name == 'schedule' || github.event.inputs.mode == 'daily-scan'
+        run: python src/main.py --scan
+
+      # Push new database & charts to GitHub so Buffer can read the image links
+      - name: Save Database & Charts to GitHub
+        if: github.event.inputs.mode != 'find-buffer-channels'
+        run: |
+          git config user.name "ipo-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add data/ charts/
+          git diff --staged --quiet || git commit -m "Update IPO data and charts"
+          git push
+
+      # Publish breakouts to X via Buffer
+      - name: Post Breakouts to X via Buffer
+        if: github.event_name == 'schedule' || github.event.inputs.mode == 'daily-scan'
+        env:
+          BUFFER_API_KEY: ${{ secrets.BUFFER_API_KEY }}
+          BUFFER_CHANNEL_ID: ${{ secrets.BUFFER_CHANNEL_ID }}
+        run: |
+          if [ "${{ github.event.inputs.dry_run }}" == "true" ]; then
+            python src/main.py --publish --dry-run
+          else
+            python src/main.py --publish
+          fi
+
+      # Save the 'already tweeted' status so nothing ever posts twice
+      - name: Save Alert Status
+        if: github.event_name == 'schedule' || github.event.inputs.mode == 'daily-scan'
+        run: |
+          git config user.name "ipo-bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add data/
+          git diff --staged --quiet || git commit -m "Mark published IPO alerts"
+          git push
