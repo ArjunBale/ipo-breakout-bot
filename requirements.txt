@@ -2,3 +2,4 @@ pandas
 requests
 mplfinance
 matplotlib
+six
