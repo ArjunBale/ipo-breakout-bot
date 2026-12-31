@@ -1,15 +1,1 @@
-[
-  {
-    "signal": {
-      "isin": "TEST_ISIN",
-      "symbol": "TESTIPO",
-      "company_name": "Sample Test Breakout (Delete Me)",
-      "segment": "NSE_SME",
-      "listing_date": "2026-12-17",
-      "listing_high": 150.0,
-      "trade_date": "2027-01-01",
-      "close": 158.4
-    },
-    "chart_path": "charts/TESTIPO_1798754050.png"
-  }
-]
+[]
