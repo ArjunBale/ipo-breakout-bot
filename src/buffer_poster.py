@@ -15,25 +15,44 @@ def _headers() -> dict:
 
 
 def list_buffer_channels():
-    """Helper to print your connected Buffer Channel IDs in GitHub Actions logs."""
-    query = """
+    """Fetches your organization ID first, then queries channels at the top level."""
+    org_query = """
     query {
       account {
         organizations {
           id
           name
-          channels {
-            id
-            name
-            service
-          }
         }
       }
     }
     """
-    resp = requests.post(BUFFER_GQL, headers=_headers(), json={"query": query}, timeout=30)
-    print("Status:", resp.status_code)
-    print(json.dumps(resp.json(), indent=2))
+    org_resp = requests.post(BUFFER_GQL, headers=_headers(), json={"query": org_query}, timeout=30)
+    org_data = org_resp.json()
+    print("Organizations response:", json.dumps(org_data, indent=2))
+
+    orgs = org_data.get("data", {}).get("account", {}).get("organizations", [])
+    if not orgs:
+        print("No organizations found. Double-check your BUFFER_API_KEY.")
+        return
+
+    org_id = orgs[0]["id"]
+    ch_query = """
+    query GetChannels($input: ChannelsInput!) {
+      channels(input: $input) {
+        id
+        name
+        service
+      }
+    }
+    """
+    ch_resp = requests.post(
+        BUFFER_GQL,
+        headers=_headers(),
+        json={"query": ch_query, "variables": {"input": {"organizationId": org_id}}},
+        timeout=30,
+    )
+    print("Channels status:", ch_resp.status_code)
+    print(json.dumps(ch_resp.json(), indent=2))
 
 
 def wait_for_image_url(url: str, retries: int = 8):
