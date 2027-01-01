@@ -1,1 +1,36 @@
-[]
+[
+  {
+    "signal": {
+      "isin": "INE1L8901028",
+      "symbol": "ANJALILAB",
+      "company_name": "ANJALI LABTECH LIMITED",
+      "segment": "NSE",
+      "listing_date": "2026-12-28",
+      "listing_high": 853.0,
+      "trade_date": "2027-01-01",
+      "open": 819.0,
+      "high": 877.8,
+      "low": 815.0,
+      "close": 865.95,
+      "volume": 5585426
+    },
+    "chart_path": "charts/ANJALILAB_2027-01-01.png"
+  },
+  {
+    "signal": {
+      "isin": "INE552H01017",
+      "symbol": "TASHIND",
+      "company_name": "TASHI INDIA LTD.",
+      "segment": "BSE",
+      "listing_date": "2026-12-31",
+      "listing_high": 122.3,
+      "trade_date": "2027-01-01",
+      "open": 128.4,
+      "high": 128.4,
+      "low": 128.4,
+      "close": 128.4,
+      "volume": 1
+    },
+    "chart_path": "charts/TASHIND_2027-01-01.png"
+  }
+]
